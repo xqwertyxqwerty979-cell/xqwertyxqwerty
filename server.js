@@ -1,0 +1,243 @@
+'use strict';
+
+const path = require('path');
+const http = require('http');
+const express = require('express');
+const helmet = require('helmet');
+const { Server } = require('socket.io');
+
+const PORT = process.env.PORT || 3000;
+
+const MAX_MESSAGE_LENGTH = 500;
+const MAX_INTERESTS = 5;
+const INTEREST_WAIT_MS = 10 * 1000; // ilgi alanı eşleşmesi bulunamazsa herkesle eşleş
+const RATE_WINDOW_MS = 5 * 1000;
+const RATE_LIMIT = 6; // 5 saniyede en fazla 6 mesaj
+const MAX_REPORTS = 1000;
+const REPORT_REASONS = ['taciz', 'cinsel-icerik', 'spam', 'tehdit', 'diger'];
+const INTERESTS = [
+  'Müzik', 'Film & Dizi', 'Oyun', 'Spor', 'Kitap', 'Seyahat',
+  'Teknoloji', 'Sanat', 'Yemek', 'Felsefe', 'Doğa', 'Mizah',
+];
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, { maxHttpBufferSize: 1e5 });
+
+app.disable('x-powered-by');
+
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      useDefaults: true,
+      directives: {
+        'script-src': ["'self'"],
+        'style-src': ["'self'"],
+        'img-src': ["'self'", 'data:'],
+        'connect-src': ["'self'", 'ws:', 'wss:'],
+        'upgrade-insecure-requests': null,
+      },
+    },
+  })
+);
+
+app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
+
+app.get('/api/stats', (req, res) => {
+  res.json(getStats());
+});
+
+app.use((req, res) => {
+  res.status(404).sendFile(path.join(__dirname, 'public', '404.html'));
+});
+
+// ---- Eşleştirme durumu (bellekte tutulur) ----
+const waiting = new Map(); // socketId -> { socket, interests, expired, timer }
+const partnerOf = new Map(); // socketId -> partnerSocketId
+const reports = [];
+
+function getStats() {
+  return {
+    online: io.engine.clientsCount,
+    searching: waiting.size,
+    chatting: partnerOf.size / 2,
+  };
+}
+
+function sharedInterests(a, b) {
+  return a.filter((item) => b.includes(item));
+}
+
+function sanitizeInterests(list) {
+  if (!Array.isArray(list)) return [];
+  const unique = [...new Set(list)].filter((item) => INTERESTS.includes(item));
+  return unique.slice(0, MAX_INTERESTS);
+}
+
+function sanitizeTranscript(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(-20).flatMap((item) => {
+    if (!item || typeof item.text !== 'string') return [];
+    return [{
+      author: item.mine ? 'bildiren' : 'karşı taraf',
+      text: item.text.slice(0, MAX_MESSAGE_LENGTH),
+    }];
+  });
+}
+
+// Önce ortak ilgi alanı olan biri aranır. Yoksa, ilgi alanı olup bekleme süresi
+// dolmamış kullanıcılar dışındaki herkesle eşleşilir.
+function findMatch(entry) {
+  let fallback = null;
+  for (const other of waiting.values()) {
+    if (other === entry) continue;
+    if (sharedInterests(entry.interests, other.interests).length > 0) return other;
+    if (!fallback && !isPatient(entry) && !isPatient(other)) fallback = other;
+  }
+  return fallback;
+}
+
+function isPatient(entry) {
+  return entry.interests.length > 0 && !entry.expired;
+}
+
+function removeFromWaiting(socketId) {
+  const entry = waiting.get(socketId);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  waiting.delete(socketId);
+}
+
+function pair(a, b) {
+  removeFromWaiting(a.socket.id);
+  removeFromWaiting(b.socket.id);
+  partnerOf.set(a.socket.id, b.socket.id);
+  partnerOf.set(b.socket.id, a.socket.id);
+
+  const shared = sharedInterests(a.interests, b.interests);
+  a.socket.emit('matched', { shared });
+  b.socket.emit('matched', { shared });
+}
+
+function joinQueue(socket, interests) {
+  const entry = { socket, interests, expired: false, timer: null };
+  const match = findMatch(entry);
+  if (match) {
+    pair(entry, match);
+    return;
+  }
+
+  waiting.set(socket.id, entry);
+  socket.emit('searching');
+
+  if (interests.length > 0) {
+    entry.timer = setTimeout(() => {
+      entry.expired = true;
+      entry.timer = null;
+      if (!waiting.has(socket.id)) return;
+      const match = findMatch(entry);
+      if (match) pair(entry, match);
+    }, INTEREST_WAIT_MS);
+  }
+}
+
+// Sohbeti sonlandırır ve karşı tarafa haber verir.
+function endChat(socketId, reason) {
+  const partnerId = partnerOf.get(socketId);
+  if (!partnerId) return false;
+
+  partnerOf.delete(socketId);
+  partnerOf.delete(partnerId);
+
+  const partnerSocket = io.sockets.sockets.get(partnerId);
+  if (partnerSocket) partnerSocket.emit('partner-left', { reason });
+  return true;
+}
+
+function allowMessage(socket) {
+  const now = Date.now();
+  socket.data.timestamps = (socket.data.timestamps || []).filter(
+    (t) => now - t < RATE_WINDOW_MS
+  );
+  if (socket.data.timestamps.length >= RATE_LIMIT) return false;
+  socket.data.timestamps.push(now);
+  return true;
+}
+
+io.on('connection', (socket) => {
+  socket.data.interests = [];
+  socket.data.timestamps = [];
+
+  socket.on('join', (payload) => {
+    if (partnerOf.has(socket.id) || waiting.has(socket.id)) return;
+    const interests = sanitizeInterests(payload && payload.interests);
+    socket.data.interests = interests;
+    joinQueue(socket, interests);
+  });
+
+  socket.on('message', (text) => {
+    const partnerId = partnerOf.get(socket.id);
+    if (!partnerId || typeof text !== 'string') return;
+
+    const clean = text
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+      .trim();
+    if (clean.length === 0 || clean.length > MAX_MESSAGE_LENGTH) return;
+
+    if (!allowMessage(socket)) {
+      socket.emit('notice', 'Çok hızlı mesaj gönderiyorsun. Biraz bekle.');
+      return;
+    }
+
+    const partnerSocket = io.sockets.sockets.get(partnerId);
+    if (partnerSocket) partnerSocket.emit('message', { text: clean, at: Date.now() });
+  });
+
+  socket.on('typing', (isTyping) => {
+    const partnerId = partnerOf.get(socket.id);
+    if (!partnerId) return;
+    const partnerSocket = io.sockets.sockets.get(partnerId);
+    if (partnerSocket) partnerSocket.emit('typing', Boolean(isTyping));
+  });
+
+  socket.on('next', () => {
+    endChat(socket.id, 'left');
+    removeFromWaiting(socket.id);
+    joinQueue(socket, socket.data.interests);
+  });
+
+  socket.on('leave', () => {
+    endChat(socket.id, 'left');
+    removeFromWaiting(socket.id);
+  });
+
+  socket.on('report', (payload) => {
+    const partnerId = partnerOf.get(socket.id);
+    if (!partnerId) return;
+
+    const reason = payload && REPORT_REASONS.includes(payload.reason) ? payload.reason : 'diger';
+    reports.push({
+      at: new Date().toISOString(),
+      reason,
+      transcript: sanitizeTranscript(payload && payload.transcript),
+    });
+    if (reports.length > MAX_REPORTS) reports.shift();
+    console.log(`[bildirim] neden=${reason} toplam=${reports.length}`);
+
+    endChat(socket.id, 'reported');
+    socket.emit('report-received');
+  });
+
+  socket.on('disconnect', () => {
+    removeFromWaiting(socket.id);
+    endChat(socket.id, 'disconnected');
+  });
+});
+
+setInterval(() => {
+  io.emit('stats', getStats());
+}, 10 * 1000);
+
+server.listen(PORT, () => {
+  console.log(`AnonimDate çalışıyor: http://localhost:${PORT}`);
+});

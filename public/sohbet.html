@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#f7f5f0">
+  <meta name="robots" content="noindex">
+  <title>Sohbet | AnonimDate</title>
+  <meta name="description" content="AnonimDate anonim sohbet ekranı. Rastgele bir yabancıyla metin sohbeti başlat.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/style.css">
+  <script src="/socket.io/socket.io.js" defer></script>
+  <script src="/js/chat.js" defer></script>
+</head>
+<body class="chat-page">
+  <a class="skip-link" href="#sohbet-alani">İçeriğe geç</a>
+
+  <header class="site-header">
+    <div class="container nav">
+      <a href="/" class="brand" aria-label="AnonimDate ana sayfa">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9l-4 3v-3H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>
+        </span>
+        AnonimDate
+      </a>
+      <ul class="nav-links">
+        <li><a href="/guvenlik">Güvenlik</a></li>
+        <li><a href="/kurallar">Kurallar</a></li>
+        <li><a href="/gizlilik">Gizlilik</a></li>
+      </ul>
+      <div class="nav-cta">
+        <a href="/" class="btn btn-ghost btn-sm">Ana sayfa</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="chat-main" id="sohbet-alani">
+    <div class="chat-shell" role="region" aria-label="Anonim sohbet">
+      <div class="chat-top">
+        <div class="chat-status" id="status" role="status" aria-live="polite">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="status-text">Hazır</span>
+        </div>
+        <div class="chat-actions">
+          <button class="btn btn-ghost btn-sm" id="btn-report" type="button" hidden>Bildir</button>
+          <button class="btn btn-ghost btn-sm" id="btn-next" type="button" hidden>Sonraki</button>
+          <button class="btn btn-ghost btn-sm" id="btn-leave" type="button" hidden>Ayrıl</button>
+        </div>
+      </div>
+
+      <!-- Başlangıç -->
+      <div class="screen start active" id="screen-start">
+        <h2>Anonim sohbete hoş geldin</h2>
+        <p>Rastgele bir yabancıyla yalnızca metin üzerinden konuş. Kayıt veya kimlik bilgisi gerekmez.</p>
+
+        <span class="field-label" id="interests-label">İlgi alanların <span class="muted-inline">(isteğe bağlı, en fazla 5)</span></span>
+        <div class="chips" role="group" aria-labelledby="interests-label" id="interest-list"></div>
+        <p class="hint">İlgi alanı seçersen önce ortak ilgi alanı olan biriyle eşleşmeye çalışırız.</p>
+
+        <label class="check">
+          <input type="checkbox" id="age-check">
+          <span>18 yaşında veya daha büyük olduğumu ve <a href="/kurallar">kurallara</a> uyacağımı onaylıyorum.</span>
+        </label>
+
+        <button class="btn btn-primary btn-lg" id="btn-start" type="button" disabled>Eşleşmeyi başlat</button>
+      </div>
+
+      <!-- Bekleme -->
+      <div class="screen center-screen" id="screen-wait">
+        <div class="loader" aria-hidden="true"></div>
+        <h2>Biri aranıyor…</h2>
+        <p id="wait-text">Sana uygun, çevrimiçi biri aranıyor. Bu birkaç saniye sürebilir.</p>
+        <button class="btn btn-ghost" id="btn-cancel" type="button">Vazgeç</button>
+      </div>
+
+      <!-- Sohbet -->
+      <div class="screen" id="screen-chat">
+        <div class="messages" id="messages" aria-live="polite"></div>
+        <div class="typing" id="typing" aria-live="polite"></div>
+        <form class="composer" id="composer" autocomplete="off">
+          <label for="input" class="sr-only">Mesaj</label>
+          <textarea id="input" rows="1" maxlength="500" placeholder="Bir mesaj yaz…" disabled></textarea>
+          <button class="btn btn-primary" id="btn-send" type="submit" disabled>Gönder</button>
+        </form>
+        <div class="composer-foot">
+          <span>Enter ile gönder, Shift+Enter ile alt satır</span>
+          <span id="char-count">0 / 500</span>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Bildirim penceresi -->
+  <div class="modal" id="modal-report" role="dialog" aria-modal="true" aria-labelledby="report-title">
+    <div class="modal-box">
+      <h3 id="report-title">Kullanıcıyı bildir</h3>
+      <p>Bildirim gönderildiğinde sohbet hemen sonlanır. Son mesajlar moderasyon için incelenebilir.</p>
+      <div class="radio-list">
+        <label><input type="radio" name="reason" value="taciz" checked> Taciz veya hakaret</label>
+        <label><input type="radio" name="reason" value="cinsel-icerik"> Cinsel içerik</label>
+        <label><input type="radio" name="reason" value="tehdit"> Tehdit</label>
+        <label><input type="radio" name="reason" value="spam"> Spam veya reklam</label>
+        <label><input type="radio" name="reason" value="diger"> Diğer</label>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" id="report-cancel" type="button">Vazgeç</button>
+        <button class="btn btn-primary btn-sm" id="report-submit" type="button">Bildir ve ayrıl</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
