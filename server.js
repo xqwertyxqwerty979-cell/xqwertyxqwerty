@@ -12,8 +12,11 @@ const MAX_MESSAGE_LENGTH = 500;
 const MAX_IMAGE_CHARS = 420000; // base64 olarak yaklaşık 300 KB fotoğraf
 const IMAGE_WINDOW_MS = 30 * 1000;
 const IMAGE_LIMIT = 3; // 30 saniyede en fazla 3 fotoğraf
+const MAX_AUDIO_CHARS = 350000; // base64 olarak yaklaşık 260 KB (en fazla ~30 sn ses)
+const AUDIO_LIMIT = 4; // 30 saniyede en fazla 4 sesli mesaj
 const MESSAGE_ID_RE = /^[A-Za-z0-9_-]{6,40}$/;
 const IMAGE_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
+const AUDIO_RE = /^data:audio\/(webm|ogg|mp4);base64,[A-Za-z0-9+/]+=*$/;
 const MAX_INTERESTS = 5;
 const INTEREST_WAIT_MS = 10 * 1000; // ilgi alanı eşleşmesi bulunamazsa herkesle eşleş
 const RATE_WINDOW_MS = 5 * 1000;
@@ -201,6 +204,16 @@ function allowImage(socket) {
   return true;
 }
 
+function allowAudio(socket) {
+  const now = Date.now();
+  socket.data.audioTimes = (socket.data.audioTimes || []).filter(
+    (t) => now - t < IMAGE_WINDOW_MS
+  );
+  if (socket.data.audioTimes.length >= AUDIO_LIMIT) return false;
+  socket.data.audioTimes.push(now);
+  return true;
+}
+
 // Diğer olaylar (join, next, typing, report) için genel hız sınırı.
 function allowEvent(socket, name) {
   const { max, windowMs } = EVENT_LIMITS[name];
@@ -266,6 +279,13 @@ io.on('connection', (socket) => {
       if (!allowMessage(socket)) return reply({ ok: false, error: 'rate' });
       if (!allowImage(socket)) return reply({ ok: false, error: 'imagerate' });
       message.image = payload.image;
+    } else if (payload.audio !== undefined) {
+      if (typeof payload.audio !== 'string' || payload.audio.length > MAX_AUDIO_CHARS || !AUDIO_RE.test(payload.audio)) {
+        return reply({ ok: false, error: 'invalid' });
+      }
+      if (!allowMessage(socket)) return reply({ ok: false, error: 'rate' });
+      if (!allowAudio(socket)) return reply({ ok: false, error: 'audiorate' });
+      message.audio = payload.audio;
     } else {
       if (typeof payload.text !== 'string') return reply({ ok: false, error: 'invalid' });
       const clean = payload.text

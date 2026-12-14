@@ -12,9 +12,35 @@
   --ok: #2f8f5b;
   --radius: 16px;
   --shadow: 0 1px 2px rgba(29, 27, 24, 0.04), 0 8px 24px rgba(29, 27, 24, 0.06);
+  --on-ink: #fff;
+  --ink-on-dark: #fff;
+  --header-bg: rgba(247, 245, 240, 0.85);
+  --field: #fff;
   --font-display: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-body: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
 }
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #15130f;
+  --card: #201d18;
+  --ink: #f1ece3;
+  --ink-2: #c9c2b6;
+  --muted: #9a9288;
+  --line: #3a352d;
+  --you: #e8553d;
+  --you-hover: #f06a52;
+  --you-soft: #4a2a22;
+  --them: #2a261f;
+  --ok: #4cb27a;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.35);
+  --on-ink: #fff;
+  --ink-on-dark: #15130f;
+  --header-bg: rgba(21, 19, 15, 0.85);
+  --field: #2a261f;
+}
+
+:root[data-theme="dark"] .modal-box { box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6); }
 
 *,
 *::before,
@@ -117,7 +143,7 @@ p {
   left: 16px;
   top: 16px;
   background: var(--ink);
-  color: #fff;
+  color: var(--ink-on-dark);
   padding: 8px 12px;
   border-radius: 8px;
   z-index: 100;
@@ -158,7 +184,7 @@ section {
   position: sticky;
   top: 0;
   z-index: 50;
-  background: rgba(247, 245, 240, 0.85);
+  background: var(--header-bg);
   backdrop-filter: saturate(160%) blur(12px);
   border-bottom: 1px solid var(--line);
 }
@@ -224,6 +250,21 @@ section {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.nav-theme-item {
+  display: none;
+}
+
+.nav-theme {
+  background: none;
+  border: 0;
+  padding: 14px 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
 }
 
 .menu-toggle {
@@ -297,12 +338,12 @@ section {
 
 .btn-primary {
   background: var(--you);
-  color: #fff;
+  color: var(--on-ink);
 }
 
 .btn-primary:hover {
   background: var(--you-hover);
-  color: #fff;
+  color: var(--on-ink);
   text-decoration: none;
 }
 
@@ -438,7 +479,7 @@ section {
 
 .bubble-row.mine .bubble {
   background: var(--you);
-  color: #fff;
+  color: var(--on-ink);
   border-bottom-right-radius: 6px;
 }
 
@@ -518,7 +559,7 @@ section {
   height: 40px;
   border-radius: 50%;
   background: var(--ink);
-  color: #fff;
+  color: var(--ink-on-dark);
   font-weight: 700;
   display: grid;
   place-items: center;
@@ -577,13 +618,13 @@ section {
 .cta-box {
   text-align: center;
   background: var(--ink);
-  color: #fff;
+  color: var(--ink-on-dark);
   border-radius: 28px;
   padding: clamp(40px, 6vw, 64px) 24px;
 }
 
 .cta-box h2 {
-  color: #fff;
+  color: var(--ink-on-dark);
 }
 
 .cta-box p {
@@ -593,7 +634,7 @@ section {
 }
 
 .cta-box .btn-primary:hover {
-  color: #fff;
+  color: var(--on-ink);
 }
 
 /* ---------- Footer ---------- */
@@ -818,7 +859,7 @@ section {
 .chip input:checked + span {
   background: var(--ink);
   border-color: var(--ink);
-  color: #fff;
+  color: var(--ink-on-dark);
 }
 
 .chip input:focus-visible + span {
@@ -955,7 +996,7 @@ section {
 .msg.mine {
   align-self: flex-end;
   background: var(--you);
-  color: #fff;
+  color: var(--on-ink);
   border-bottom-right-radius: 6px;
 }
 
@@ -996,7 +1037,7 @@ section {
 
 .icon-btn:hover:not(:disabled),
 .icon-btn[aria-expanded="true"] {
-  background: #fff;
+  background: var(--field);
   color: var(--ink);
 }
 
@@ -1175,7 +1216,7 @@ section {
 .composer textarea:focus {
   outline: none;
   border-color: var(--ink-2);
-  background: #fff;
+  background: var(--field);
 }
 
 .composer textarea:disabled {
@@ -1193,6 +1234,25 @@ section {
   font-size: 0.8rem;
   color: var(--muted);
   background: var(--card);
+}
+
+/* Sesli mesaj */
+#btn-voice.recording {
+  background: var(--you);
+  border-color: var(--you);
+  color: var(--on-ink);
+  animation: pulse-rec 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse-rec {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(232, 85, 61, 0.45); }
+  50% { box-shadow: 0 0 0 8px rgba(232, 85, 61, 0); }
+}
+
+.msg-audio {
+  display: block;
+  width: min(260px, 70vw);
+  height: 40px;
 }
 
 /* Modal */
@@ -1268,7 +1328,7 @@ section {
   bottom: 24px;
   transform: translateX(-50%) translateY(20px);
   background: var(--ink);
-  color: #fff;
+  color: var(--ink-on-dark);
   padding: 12px 18px;
   border-radius: 12px;
   font-size: 0.92rem;
@@ -1297,8 +1357,12 @@ section {
 }
 
 @media (max-width: 640px) {
-  .nav-cta .btn-ghost {
+  .nav-cta .btn-ghost:not(.keep-mobile) {
     display: none;
+  }
+
+  .nav-theme-item {
+    display: block;
   }
 
   .chat-shell {

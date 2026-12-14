@@ -19,6 +19,8 @@
   var PHOTO_MAX_BYTES = 10 * 1024 * 1024; // seçilen dosya için üst sınır
   var PHOTO_MAX_SIDE = 1280; // piksel
   var PHOTO_MAX_CHARS = 420000; // sunucu sınırıyla aynı
+  var AUDIO_MAX_MS = 30000; // sesli mesaj üst süresi
+  var AUDIO_MAX_CHARS = 350000; // sunucu sınırıyla aynı
   var KNOWN_LIMIT = 300;
   var SOUND_KEY = 'anonimdate-sound';
   var BASE_TITLE = 'Sohbet | AnonimDate';
@@ -45,6 +47,7 @@
     btnSend: $('btn-send'),
     btnEmoji: $('btn-emoji'),
     btnPhoto: $('btn-photo'),
+    btnVoice: $('btn-voice'),
     photoInput: $('photo-input'),
     emojiPanel: $('emoji-panel'),
     replyBar: $('reply-bar'),
@@ -149,6 +152,7 @@
 
   function previewOf(item) {
     if (item.image) return '📷 Fotoğraf';
+    if (item.audio) return '🎤 Sesli mesaj';
     var t = item.text || '';
     return t.length > 60 ? t.slice(0, 60) + '…' : t;
   }
@@ -159,7 +163,7 @@
   }
 
   function pushTranscript(item) {
-    transcript.push({ mine: item.mine, text: item.image ? '[fotoğraf]' : item.text });
+    transcript.push({ mine: item.mine, text: item.image ? '[fotoğraf]' : item.audio ? '[sesli mesaj]' : item.text });
     if (transcript.length > 20) transcript.shift();
   }
 
@@ -181,6 +185,13 @@
       img.src = item.image;
       img.addEventListener('click', function () { openViewer(item.image); });
       bubble.appendChild(img);
+    } else if (item.audio) {
+      var audio = document.createElement('audio');
+      audio.className = 'msg-audio';
+      audio.controls = true;
+      audio.preload = 'metadata';
+      audio.src = item.audio;
+      bubble.appendChild(audio);
     } else {
       bubble.textContent = item.text;
     }
@@ -204,8 +215,9 @@
     els.btnSend.disabled = !enabled;
     els.btnEmoji.disabled = !enabled;
     els.btnPhoto.disabled = !enabled;
+    els.btnVoice.disabled = !enabled || !canRecord();
     els.btnReport.hidden = !enabled;
-    if (!enabled) closeEmoji();
+    if (!enabled) { closeEmoji(); stopRecording(false); }
     if (enabled) els.input.focus();
   }
 
@@ -267,6 +279,28 @@
   }
 
   // ---- Fotoğraf hazırlama: küçültür ve yeniden kodlar (EXIF/konum bilgisi temizlenir) ----
+  // Boyut sınırını aşmamak için kenarı ve kaliteyi kademeli düşürür.
+  var PHOTO_STEPS = [1280, 960, 720];
+
+  function encodeUnderLimit(img, srcW, srcH) {
+    for (var s = 0; s < PHOTO_STEPS.length; s++) {
+      var scale = Math.min(1, PHOTO_STEPS[s] / Math.max(srcW, srcH));
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(srcW * scale));
+      canvas.height = Math.max(1, Math.round(srcH * scale));
+      var ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff'; // şeffaf PNG'ler için beyaz zemin
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      for (var quality = 0.8; quality >= 0.4; quality -= 0.1) {
+        var out = canvas.toDataURL('image/jpeg', quality);
+        if (out.length <= PHOTO_MAX_CHARS) return out;
+      }
+      if (scale === 1 && srcW <= PHOTO_STEPS[0] && srcH <= PHOTO_STEPS[0]) break;
+    }
+    return null;
+  }
+
   function prepareImage(file) {
     return new Promise(function (resolve, reject) {
       var url = URL.createObjectURL(file);
@@ -275,23 +309,9 @@
         URL.revokeObjectURL(url);
         var srcW = img.naturalWidth;
         var srcH = img.naturalHeight;
-        if (!srcW || !srcH) return reject(new Error('empty'));
-        var scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(srcW, srcH));
-        var canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(srcW * scale));
-        canvas.height = Math.max(1, Math.round(srcH * scale));
-        var ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#ffffff'; // şeffaf PNG'ler için beyaz zemin
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-        var quality = 0.85;
-        var out = canvas.toDataURL('image/jpeg', quality);
-        while (out.length > PHOTO_MAX_CHARS && quality > 0.4) {
-          quality -= 0.1;
-          out = canvas.toDataURL('image/jpeg', quality);
-        }
-        if (out.length > PHOTO_MAX_CHARS) return reject(new Error('large'));
+        if (!srcW || !srcH) return reject(new Error('decode'));
+        var out = encodeUnderLimit(img, srcW, srcH);
+        if (!out) return reject(new Error('large'));
         resolve(out);
       };
       img.onerror = function () {
@@ -360,6 +380,7 @@
   function errorText(err, res) {
     if (res && res.error === 'rate') return 'Çok hızlı gönderiyorsun. Biraz bekle.';
     if (res && res.error === 'imagerate') return 'Çok sık fotoğraf gönderiyorsun. Biraz bekle.';
+    if (res && res.error === 'audiorate') return 'Çok sık sesli mesaj gönderiyorsun. Biraz bekle.';
     if (res && res.error === 'none') return 'Karşı taraf artık bağlı değil.';
     if (res && res.error === 'invalid') return 'Bu mesaj gönderilemedi.';
     return 'Mesaj gönderilemedi. Tekrar dene.';
@@ -431,9 +452,116 @@
     toast('Fotoğraf hazırlanıyor…');
     prepareImage(file).then(function (dataUrl) {
       sendPhoto(dataUrl);
-    }).catch(function () {
-      toast('Bu fotoğraf okunamadı veya çok büyük.');
+    }).catch(function (err) {
+      if (err && err.message === 'large') {
+        toast('Fotoğraf sıkıştırılamadı. Daha küçük bir fotoğraf dene.');
+      } else {
+        toast('Bu fotoğraf okunamadı. Başka bir dosya dene.');
+      }
     });
+  }
+
+  // ---- Sesli mesaj: tarayıcı kaydı (MediaRecorder), data: URL olarak gönderilir ----
+  var recorder = null;
+  var recStream = null;
+  var recChunks = [];
+  var recTimer = null;
+  var recCancelled = false;
+
+  function canRecord() {
+    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+  }
+
+  function pickAudioType() {
+    var types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+    for (var i = 0; i < types.length; i++) {
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(types[i])) return types[i];
+    }
+    return '';
+  }
+
+  function stopRecording(send) {
+    if (recTimer) { clearTimeout(recTimer); recTimer = null; }
+    if (!recorder) return;
+    recCancelled = !send;
+    if (recorder.state !== 'inactive') recorder.stop();
+    else finishRecording();
+    els.btnVoice.classList.remove('recording');
+    els.btnVoice.setAttribute('aria-label', 'Sesli mesaj kaydet');
+  }
+
+  function finishRecording() {
+    var mime = (recorder && recorder.mimeType) || 'audio/webm';
+    var chunks = recChunks;
+    if (recStream) recStream.getTracks().forEach(function (t) { t.stop(); });
+    recorder = null;
+    recStream = null;
+    recChunks = [];
+    if (recCancelled || chunks.length === 0) return;
+    var blob = new Blob(chunks, { type: mime });
+    blobToDataUrl(blob).then(function (dataUrl) {
+      sendAudio(dataUrl);
+    }).catch(function () {
+      toast('Ses kaydedilemedi. Tekrar dene.');
+    });
+  }
+
+  function blobToDataUrl(blob) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result)); };
+      reader.onerror = function () { reject(reader.error); };
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function startRecording() {
+    if (state !== 'chat' || recorder) return;
+    if (!canRecord()) { toast('Bu tarayıcı ses kaydını desteklemiyor.'); return; }
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      if (state !== 'chat') {
+        stream.getTracks().forEach(function (t) { t.stop(); });
+        return;
+      }
+      recStream = stream;
+      recChunks = [];
+      recCancelled = false;
+      var type = pickAudioType();
+      try {
+        recorder = type ? new MediaRecorder(stream, { mimeType: type }) : new MediaRecorder(stream);
+      } catch (err) {
+        stream.getTracks().forEach(function (t) { t.stop(); });
+        recStream = null;
+        toast('Ses kaydı başlatılamadı.');
+        return;
+      }
+      recorder.addEventListener('dataavailable', function (e) {
+        if (e.data && e.data.size) recChunks.push(e.data);
+      });
+      recorder.addEventListener('stop', finishRecording);
+      recorder.start();
+      els.btnVoice.classList.add('recording');
+      els.btnVoice.setAttribute('aria-label', 'Kaydı bitir ve gönder');
+      toast('Kaydediliyor… Bitirmek için mikrofona tekrar bas.');
+      recTimer = setTimeout(function () { stopRecording(true); }, AUDIO_MAX_MS);
+    }).catch(function () {
+      toast('Mikrofon izni verilmedi.');
+    });
+  }
+
+  function sendAudio(dataUrl) {
+    if (state !== 'chat' || !socket) return;
+    if (!/^data:audio\/(webm|ogg|mp4);base64,/.test(dataUrl) || dataUrl.length > AUDIO_MAX_CHARS) {
+      toast('Ses kaydı çok uzun. Daha kısa kaydet.');
+      return;
+    }
+    var id = uid();
+    var replyTo = replyTarget ? { id: replyTarget.id } : null;
+    var item = { id: id, mine: true, audio: dataUrl, replyTo: replyTo };
+    var body = { id: id, audio: dataUrl };
+    if (replyTo) body.replyTo = replyTo;
+    setReply(null);
+    dispatch(item, body);
   }
 
   function notifyTyping() {
@@ -522,6 +650,8 @@
       };
       if (typeof msg.image === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(msg.image)) {
         item.image = msg.image;
+      } else if (typeof msg.audio === 'string' && /^data:audio\/(webm|ogg|mp4);base64,/.test(msg.audio)) {
+        item.audio = msg.audio;
       } else if (typeof msg.text === 'string') {
         item.text = msg.text;
       } else {
@@ -652,6 +782,11 @@
 
     els.btnPhoto.addEventListener('click', function () {
       els.photoInput.click();
+    });
+
+    els.btnVoice.addEventListener('click', function () {
+      if (recorder) stopRecording(true);
+      else startRecording();
     });
 
     els.photoInput.addEventListener('change', function () {
