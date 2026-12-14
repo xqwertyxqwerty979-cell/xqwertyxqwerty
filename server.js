@@ -13,6 +13,13 @@ const MAX_INTERESTS = 5;
 const INTEREST_WAIT_MS = 10 * 1000; // ilgi alanı eşleşmesi bulunamazsa herkesle eşleş
 const RATE_WINDOW_MS = 5 * 1000;
 const RATE_LIMIT = 6; // 5 saniyede en fazla 6 mesaj
+const MAX_SOCKETS_PER_IP = 5; // aynı IP'den en fazla eşzamanlı bağlantı
+const EVENT_LIMITS = {
+  join: { max: 5, windowMs: 10 * 1000 },
+  next: { max: 10, windowMs: 10 * 1000 },
+  typing: { max: 30, windowMs: 10 * 1000 },
+  report: { max: 5, windowMs: 60 * 1000 },
+};
 const MAX_REPORTS = 1000;
 const REPORT_REASONS = ['taciz', 'cinsel-icerik', 'spam', 'tehdit', 'diger'];
 const INTERESTS = [
@@ -22,7 +29,21 @@ const INTERESTS = [
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { maxHttpBufferSize: 1e5 });
+const io = new Server(server, {
+  maxHttpBufferSize: 1e5,
+  // Yalnızca kendi sitemizden gelen bağlantıları kabul et (başka sitelerden WebSocket açılmasını engeller).
+  allowRequest: (req, callback) => {
+    const origin = req.headers.origin;
+    if (!origin) return callback(null, true);
+    let originHost;
+    try {
+      originHost = new URL(origin).host;
+    } catch (err) {
+      return callback(null, false);
+    }
+    return callback(null, originHost === req.headers.host);
+  },
+});
 
 app.disable('x-powered-by');
 
@@ -54,6 +75,7 @@ app.use((req, res) => {
 // ---- Eşleştirme durumu (bellekte tutulur) ----
 const waiting = new Map(); // socketId -> { socket, interests, expired, timer }
 const partnerOf = new Map(); // socketId -> partnerSocketId
+const ipConnections = new Map(); // ip -> açık bağlantı sayısı
 const reports = [];
 
 function getStats() {
@@ -164,36 +186,72 @@ function allowMessage(socket) {
   return true;
 }
 
+// Diğer olaylar (join, next, typing, report) için genel hız sınırı.
+function allowEvent(socket, name) {
+  const { max, windowMs } = EVENT_LIMITS[name];
+  const now = Date.now();
+  const hits = (socket.data.hits[name] || []).filter((t) => now - t < windowMs);
+  const allowed = hits.length < max;
+  if (allowed) hits.push(now);
+  socket.data.hits[name] = hits;
+  return allowed;
+}
+
+// Proxy arkasında (Render) gerçek istemci IP'si, zincirin sonundaki değerdir.
+function clientIp(socket) {
+  const forwarded = socket.handshake.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    return forwarded.split(',').pop().trim();
+  }
+  return socket.handshake.address;
+}
+
 io.on('connection', (socket) => {
+  const ip = clientIp(socket);
+  const openCount = ipConnections.get(ip) || 0;
+  if (openCount >= MAX_SOCKETS_PER_IP) {
+    socket.disconnect(true);
+    return;
+  }
+  ipConnections.set(ip, openCount + 1);
+
   socket.data.interests = [];
   socket.data.timestamps = [];
+  socket.data.hits = {};
 
   socket.on('join', (payload) => {
+    if (!allowEvent(socket, 'join')) return;
     if (partnerOf.has(socket.id) || waiting.has(socket.id)) return;
     const interests = sanitizeInterests(payload && payload.interests);
     socket.data.interests = interests;
     joinQueue(socket, interests);
   });
 
-  socket.on('message', (text) => {
+  // ack: istemciye gönderimin sonucunu bildirir ({ ok, error })
+  socket.on('message', (text, ack) => {
+    const reply = typeof ack === 'function' ? ack : () => {};
     const partnerId = partnerOf.get(socket.id);
-    if (!partnerId || typeof text !== 'string') return;
+    if (!partnerId) return reply({ ok: false, error: 'none' });
+    if (typeof text !== 'string') return reply({ ok: false, error: 'invalid' });
 
     const clean = text
       .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
       .trim();
-    if (clean.length === 0 || clean.length > MAX_MESSAGE_LENGTH) return;
-
-    if (!allowMessage(socket)) {
-      socket.emit('notice', 'Çok hızlı mesaj gönderiyorsun. Biraz bekle.');
-      return;
+    if (clean.length === 0 || clean.length > MAX_MESSAGE_LENGTH) {
+      return reply({ ok: false, error: 'invalid' });
     }
 
+    if (!allowMessage(socket)) return reply({ ok: false, error: 'rate' });
+
     const partnerSocket = io.sockets.sockets.get(partnerId);
-    if (partnerSocket) partnerSocket.emit('message', { text: clean, at: Date.now() });
+    if (!partnerSocket) return reply({ ok: false, error: 'none' });
+
+    partnerSocket.emit('message', { text: clean, at: Date.now() });
+    return reply({ ok: true });
   });
 
   socket.on('typing', (isTyping) => {
+    if (!allowEvent(socket, 'typing')) return;
     const partnerId = partnerOf.get(socket.id);
     if (!partnerId) return;
     const partnerSocket = io.sockets.sockets.get(partnerId);
@@ -201,6 +259,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('next', () => {
+    if (!allowEvent(socket, 'next')) return;
     endChat(socket.id, 'left');
     removeFromWaiting(socket.id);
     joinQueue(socket, socket.data.interests);
@@ -212,6 +271,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('report', (payload) => {
+    if (!allowEvent(socket, 'report')) return;
     const partnerId = partnerOf.get(socket.id);
     if (!partnerId) return;
 
@@ -229,6 +289,10 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
+    const remaining = (ipConnections.get(ip) || 1) - 1;
+    if (remaining > 0) ipConnections.set(ip, remaining);
+    else ipConnections.delete(ip);
+
     removeFromWaiting(socket.id);
     endChat(socket.id, 'disconnected');
   });
@@ -241,3 +305,12 @@ setInterval(() => {
 server.listen(PORT, () => {
   console.log(`AnonimDate çalışıyor: http://localhost:${PORT}`);
 });
+
+// Render yeniden başlatırken (SIGTERM) bağlantıları nazikçe kapat.
+function shutdown() {
+  console.log('Kapatılıyor...');
+  io.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000).unref();
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
