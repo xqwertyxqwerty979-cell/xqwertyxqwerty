@@ -23,6 +23,9 @@
   var AUDIO_MAX_CHARS = 350000; // sunucu sınırıyla aynı
   var KNOWN_LIMIT = 300;
   var SOUND_KEY = 'anonimdate-sound';
+  var INTEREST_KEY = 'anonimdate-interests';
+  var REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+  var AUDIO_BITRATE = 24000; // 30 sn ses yaklaşık 90 KB; sınırın çok altında
   var BASE_TITLE = 'Sohbet | AnonimDate';
 
   var $ = function (id) { return document.getElementById(id); };
@@ -37,6 +40,10 @@
     screenWait: $('screen-wait'),
     screenChat: $('screen-chat'),
     interestList: $('interest-list'),
+    interestEditor: $('interest-editor'),
+    interestSaved: $('interest-saved'),
+    interestSummary: $('interest-summary'),
+    btnInterestEdit: $('btn-interest-edit'),
     ageCheck: $('age-check'),
     btnStart: $('btn-start'),
     btnCancel: $('btn-cancel'),
@@ -197,12 +204,35 @@
     }
     wrap.appendChild(bubble);
 
+    var rxBox = el('div', 'msg-reactions');
+    rxBox.hidden = true;
+    wrap.appendChild(rxBox);
+
     var actions = el('div', 'msg-actions');
     var replyBtn = el('button', null, 'Yanıtla');
     replyBtn.type = 'button';
     replyBtn.dataset.act = 'reply';
     actions.appendChild(replyBtn);
+    if (!item.mine) {
+      var reactBtn = el('button', null, 'Tepki');
+      reactBtn.type = 'button';
+      reactBtn.dataset.act = 'react-toggle';
+      actions.appendChild(reactBtn);
+    }
     wrap.appendChild(actions);
+
+    if (!item.mine) {
+      var bar = el('div', 'react-bar');
+      bar.hidden = true;
+      REACTIONS.forEach(function (emoji) {
+        var b = el('button', null, emoji);
+        b.type = 'button';
+        b.dataset.emoji = emoji;
+        b.setAttribute('aria-label', 'Tepki ver: ' + emoji);
+        bar.appendChild(b);
+      });
+      wrap.appendChild(bar);
+    }
 
     rememberKnown(item.id, previewOf(item));
     els.messages.appendChild(wrap);
@@ -301,24 +331,25 @@
     return null;
   }
 
+  // Dosya önce data URL'ye çevrilir (blob: yerine); CSP img-src yalnızca data: ile uyumludur.
   function prepareImage(file) {
     return new Promise(function (resolve, reject) {
-      var url = URL.createObjectURL(file);
-      var img = new Image();
-      img.onload = function () {
-        URL.revokeObjectURL(url);
-        var srcW = img.naturalWidth;
-        var srcH = img.naturalHeight;
-        if (!srcW || !srcH) return reject(new Error('decode'));
-        var out = encodeUnderLimit(img, srcW, srcH);
-        if (!out) return reject(new Error('large'));
-        resolve(out);
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error('decode')); };
+      reader.onload = function () {
+        var img = new Image();
+        img.onload = function () {
+          var srcW = img.naturalWidth;
+          var srcH = img.naturalHeight;
+          if (!srcW || !srcH) return reject(new Error('decode'));
+          var out = encodeUnderLimit(img, srcW, srcH);
+          if (!out) return reject(new Error('large'));
+          resolve(out);
+        };
+        img.onerror = function () { reject(new Error('decode')); };
+        img.src = String(reader.result);
       };
-      img.onerror = function () {
-        URL.revokeObjectURL(url);
-        reject(new Error('decode'));
-      };
-      img.src = url;
+      reader.readAsDataURL(file);
     });
   }
 
@@ -347,6 +378,59 @@
       label.appendChild(el('span', null, name));
       els.interestList.appendChild(label);
     });
+  }
+
+  // ---- Mesaj tepkileri: yalnızca karşı tarafın mesajlarına verilir ----
+  function renderReactions(wrap) {
+    var box = wrap.querySelector('.msg-reactions');
+    if (!box) return;
+    box.textContent = '';
+    if (wrap.dataset.rxThem) box.appendChild(el('span', 'rx', wrap.dataset.rxThem));
+    if (wrap.dataset.rxMine) box.appendChild(el('span', 'rx rx-mine', wrap.dataset.rxMine));
+    box.hidden = !wrap.dataset.rxThem && !wrap.dataset.rxMine;
+    wrap.querySelectorAll('.react-bar button').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.emoji === wrap.dataset.rxMine);
+    });
+  }
+
+  function applyReaction(wrap, emoji) {
+    var next = wrap.dataset.rxMine === emoji ? '' : emoji; // aynı tepkiye tekrar basmak kaldırır
+    wrap.dataset.rxMine = next;
+    renderReactions(wrap);
+    if (socket && state === 'chat') socket.emit('react', { id: wrap.dataset.id, emoji: next });
+  }
+
+  // ---- İlgi alanı: ilk seçim tarayıcıda saklanır, sonraki girişlerde tekrar sorulmaz ----
+  function loadSavedInterests() {
+    try {
+      var list = JSON.parse(localStorage.getItem(INTEREST_KEY) || 'null');
+      if (!Array.isArray(list)) return null;
+      return list.filter(function (name) { return INTERESTS.indexOf(name) !== -1; }).slice(0, MAX_INTERESTS);
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function saveInterests() {
+    try { localStorage.setItem(INTEREST_KEY, JSON.stringify(selected)); } catch (err) { /* depolama kapalıysa geç */ }
+  }
+
+  function refreshInterestUi(editing) {
+    var showEditor = editing || loadSavedInterests() === null;
+    els.interestEditor.hidden = !showEditor;
+    els.interestSaved.hidden = showEditor;
+    els.interestSummary.textContent = selected.length ? selected.join(', ') : 'yok (herkesle eşleşirsin)';
+  }
+
+  function restoreInterests() {
+    var saved = loadSavedInterests();
+    if (saved) {
+      selected = saved;
+      els.interestList.querySelectorAll('input').forEach(function (node) {
+        node.checked = saved.indexOf(node.value) !== -1;
+      });
+    }
+    refreshInterestUi(false);
   }
 
   function buildEmojiPanel() {
@@ -491,7 +575,8 @@
   }
 
   function finishRecording() {
-    var mime = (recorder && recorder.mimeType) || 'audio/webm';
+    // MIME'daki codec kısmı (ör. ;codecs=opus) data URL'yi bozar; yalnızca temel tür alınır.
+    var mime = ((recorder && recorder.mimeType) || 'audio/webm').split(';')[0];
     var chunks = recChunks;
     if (recStream) recStream.getTracks().forEach(function (t) { t.stop(); });
     recorder = null;
@@ -528,7 +613,9 @@
       recCancelled = false;
       var type = pickAudioType();
       try {
-        recorder = type ? new MediaRecorder(stream, { mimeType: type }) : new MediaRecorder(stream);
+        var opts = { audioBitsPerSecond: AUDIO_BITRATE };
+        if (type) opts.mimeType = type;
+        recorder = new MediaRecorder(stream, opts);
       } catch (err) {
         stream.getTracks().forEach(function (t) { t.stop(); });
         recStream = null;
@@ -668,6 +755,16 @@
       }
     });
 
+    socket.on('reaction', function (data) {
+      if (state !== 'chat' || !data || typeof data.id !== 'string') return;
+      if (!/^[A-Za-z0-9_-]{6,40}$/.test(data.id)) return;
+      if (data.emoji !== '' && REACTIONS.indexOf(data.emoji) === -1) return;
+      var wrap = els.messages.querySelector('.msg-wrap.mine[data-id="' + data.id + '"]');
+      if (!wrap) return;
+      wrap.dataset.rxThem = data.emoji;
+      renderReactions(wrap);
+    });
+
     socket.on('typing', function (isTyping) {
       els.typing.textContent = isTyping ? 'Karşı taraf yazıyor…' : '';
     });
@@ -708,6 +805,8 @@
     state = 'wait';
     show(els.screenWait);
     setStatus('wait', 'Aranıyor');
+    saveInterests();
+    refreshInterestUi(false);
     socket.emit('join', { interests: selected.slice(0, MAX_INTERESTS) });
   }
 
@@ -739,6 +838,8 @@
     });
 
     els.btnCancel.addEventListener('click', leaveToStart);
+
+    els.btnInterestEdit.addEventListener('click', function () { refreshInterestUi(true); });
 
     els.btnNext.addEventListener('click', function () {
       if (!socket || !socket.connected) {
@@ -797,12 +898,30 @@
 
     // Mesaj balonlarındaki "Yanıtla" düğmesi (olay devretme)
     els.messages.addEventListener('click', function (e) {
-      var btn = e.target.closest && e.target.closest('button[data-act="reply"]');
-      if (!btn) return;
-      var wrap = btn.closest('.msg-wrap');
-      if (!wrap || state !== 'chat') return;
-      var id = wrap.dataset.id;
-      setReply({ id: id, preview: known.get(id) || 'Mesaj' });
+      var target = e.target.closest ? e.target : null;
+      if (!target) return;
+      var btn = target.closest('button[data-act="reply"]');
+      if (btn) {
+        var wrap = btn.closest('.msg-wrap');
+        if (!wrap || state !== 'chat') return;
+        var id = wrap.dataset.id;
+        setReply({ id: id, preview: known.get(id) || 'Mesaj' });
+        return;
+      }
+      var toggle = target.closest('button[data-act="react-toggle"]');
+      if (toggle) {
+        var tw = toggle.closest('.msg-wrap');
+        var bar = tw && tw.querySelector('.react-bar');
+        if (bar) bar.hidden = !bar.hidden;
+        return;
+      }
+      var rxBtn = target.closest('.react-bar button');
+      if (rxBtn) {
+        var rw = rxBtn.closest('.msg-wrap');
+        if (!rw || state !== 'chat') return;
+        applyReaction(rw, rxBtn.dataset.emoji);
+        rw.querySelector('.react-bar').hidden = true;
+      }
     });
 
     els.replyCancel.addEventListener('click', function () { setReply(null); });
@@ -849,6 +968,7 @@
   // ---- Başlat ----
   renderSoundButton();
   buildChips();
+  restoreInterests();
   buildEmojiPanel();
   bindEvents();
   connect();

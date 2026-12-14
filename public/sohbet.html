@@ -56,9 +56,15 @@
         <h2>Anonim sohbete hoş geldin</h2>
         <p>Rastgele bir yabancıyla yalnızca metin üzerinden konuş. Kayıt veya kimlik bilgisi gerekmez.</p>
 
-        <span class="field-label" id="interests-label">İlgi alanların <span class="muted-inline">(isteğe bağlı, en fazla 5)</span></span>
-        <div class="chips" role="group" aria-labelledby="interests-label" id="interest-list"></div>
-        <p class="hint">İlgi alanı seçersen önce ortak ilgi alanı olan biriyle eşleşmeye çalışırız.</p>
+        <div id="interest-editor">
+          <span class="field-label" id="interests-label">İlgi alanların <span class="muted-inline">(isteğe bağlı, en fazla 5)</span></span>
+          <div class="chips" role="group" aria-labelledby="interests-label" id="interest-list"></div>
+          <p class="hint">İlgi alanı seçersen önce ortak ilgi alanı olan biriyle eşleşmeye çalışırız. Seçimin bu tarayıcıda saklanır, bir dahaki sefere tekrar sorulmaz.</p>
+        </div>
+        <div class="interest-saved" id="interest-saved" hidden>
+          <p>İlgi alanların: <strong id="interest-summary"></strong></p>
+          <button class="btn btn-ghost btn-sm" id="btn-interest-edit" type="button">Değiştir</button>
+        </div>
 
         <label class="check">
           <input type="checkbox" id="age-check">

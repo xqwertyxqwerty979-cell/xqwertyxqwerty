@@ -27,7 +27,9 @@ const EVENT_LIMITS = {
   next: { max: 10, windowMs: 10 * 1000 },
   typing: { max: 30, windowMs: 10 * 1000 },
   report: { max: 5, windowMs: 60 * 1000 },
+  react: { max: 30, windowMs: 10 * 1000 },
 };
+const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
 const MAX_REPORTS = 1000;
 const REPORT_REASONS = ['taciz', 'cinsel-icerik', 'spam', 'tehdit', 'diger'];
 const INTERESTS = [
@@ -63,6 +65,7 @@ app.use(
         'script-src': ["'self'"],
         'style-src': ["'self'"],
         'img-src': ["'self'", 'data:'],
+        'media-src': ["'self'", 'data:'],
         'connect-src': ["'self'", 'ws:', 'wss:'],
         'upgrade-insecure-requests': null,
       },
@@ -303,6 +306,18 @@ io.on('connection', (socket) => {
 
     partnerSocket.emit('message', message);
     return reply({ ok: true });
+  });
+
+  socket.on('react', (payload) => {
+    if (!allowEvent(socket, 'react')) return;
+    const partnerId = partnerOf.get(socket.id);
+    if (!partnerId || !payload || typeof payload !== 'object') return;
+    if (typeof payload.id !== 'string' || !MESSAGE_ID_RE.test(payload.id)) return;
+    // Boş emoji tepkiyi kaldırır.
+    const emoji = payload.emoji === '' ? '' : REACTIONS.includes(payload.emoji) ? payload.emoji : null;
+    if (emoji === null) return;
+    const partnerSocket = io.sockets.sockets.get(partnerId);
+    if (partnerSocket) partnerSocket.emit('reaction', { id: payload.id, emoji });
   });
 
   socket.on('typing', (isTyping) => {

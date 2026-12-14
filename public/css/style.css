@@ -1164,6 +1164,64 @@ section {
   text-decoration: underline;
 }
 
+.react-bar {
+  display: flex;
+  gap: 2px;
+  margin-top: 2px;
+  padding: 2px 4px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  box-shadow: var(--shadow);
+}
+
+.react-bar button {
+  font-size: 1.05rem;
+  line-height: 1;
+  padding: 4px 5px;
+  border: 0;
+  background: none;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.react-bar button:hover,
+.react-bar button:focus-visible,
+.react-bar button.active {
+  background: var(--you-soft);
+}
+
+.msg-reactions {
+  display: flex;
+  gap: 4px;
+  margin-top: -2px;
+}
+
+.rx {
+  font-size: 0.8rem;
+  line-height: 1.6;
+  padding: 0 7px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.rx-mine {
+  border-color: var(--you);
+}
+
+.interest-saved {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.interest-saved p {
+  margin: 0;
+}
+
 .msg-status {
   font-size: 0.72rem;
   color: var(--muted);
