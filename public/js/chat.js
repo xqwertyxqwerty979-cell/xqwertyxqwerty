@@ -5,9 +5,21 @@
     'Müzik', 'Film & Dizi', 'Oyun', 'Spor', 'Kitap', 'Seyahat',
     'Teknoloji', 'Sanat', 'Yemek', 'Felsefe', 'Doğa', 'Mizah'
   ];
+  var EMOJIS = [
+    '😀', '😂', '🥰', '😍', '😊', '😎', '🤔', '😅',
+    '😢', '😭', '😡', '🥺', '😴', '😉', '🙃', '😘',
+    '👍', '👎', '👏', '🙏', '💪', '🤝', '🔥', '❤️',
+    '💔', '🎉', '✨', '😱', '🤗', '😜', '🌙', '☕',
+    '🍕', '🎵', '🎮', '📚', '🌍', '🐱', '🐶', '😇'
+  ];
   var MAX_INTERESTS = 5;
   var MAX_LENGTH = 500;
   var TYPING_IDLE_MS = 2000;
+  var ACK_TIMEOUT_MS = 10000;
+  var PHOTO_MAX_BYTES = 10 * 1024 * 1024; // seçilen dosya için üst sınır
+  var PHOTO_MAX_SIDE = 1280; // piksel
+  var PHOTO_MAX_CHARS = 420000; // sunucu sınırıyla aynı
+  var KNOWN_LIMIT = 300;
   var SOUND_KEY = 'anonimdate-sound';
   var BASE_TITLE = 'Sohbet | AnonimDate';
 
@@ -31,10 +43,19 @@
     composer: $('composer'),
     input: $('input'),
     btnSend: $('btn-send'),
+    btnEmoji: $('btn-emoji'),
+    btnPhoto: $('btn-photo'),
+    photoInput: $('photo-input'),
+    emojiPanel: $('emoji-panel'),
+    replyBar: $('reply-bar'),
+    replyPreview: $('reply-preview'),
+    replyCancel: $('reply-cancel'),
     charCount: $('char-count'),
     modal: $('modal-report'),
     reportCancel: $('report-cancel'),
     reportSubmit: $('report-submit'),
+    viewer: $('image-viewer'),
+    viewerImg: $('viewer-img'),
     toast: $('toast')
   };
 
@@ -42,6 +63,8 @@
   var state = 'start'; // start | wait | chat | ended
   var selected = [];
   var transcript = [];
+  var known = new Map(); // mesaj id -> önizleme metni (yanıt alıntısı için)
+  var replyTarget = null; // { id, preview }
   var typingTimer = null;
   var typingSent = false;
   var toastTimer = null;
@@ -86,6 +109,17 @@
   }
 
   // ---- Yardımcılar ----
+  function uid() {
+    return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  }
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
   function show(screen) {
     [els.screenStart, els.screenWait, els.screenChat].forEach(function (s) {
       s.classList.toggle('active', s === screen);
@@ -105,20 +139,7 @@
   }
 
   function addSystem(text) {
-    var div = document.createElement('div');
-    div.className = 'system-msg';
-    div.textContent = text;
-    els.messages.appendChild(div);
-    scrollBottom();
-  }
-
-  function addMessage(text, mine) {
-    var div = document.createElement('div');
-    div.className = 'msg ' + (mine ? 'mine' : 'them');
-    div.textContent = text;
-    els.messages.appendChild(div);
-    transcript.push({ mine: mine, text: text });
-    if (transcript.length > 20) transcript.shift();
+    els.messages.appendChild(el('div', 'system-msg', text));
     scrollBottom();
   }
 
@@ -126,11 +147,78 @@
     els.messages.scrollTop = els.messages.scrollHeight;
   }
 
+  function previewOf(item) {
+    if (item.image) return '📷 Fotoğraf';
+    var t = item.text || '';
+    return t.length > 60 ? t.slice(0, 60) + '…' : t;
+  }
+
+  function rememberKnown(id, preview) {
+    known.set(id, preview);
+    if (known.size > KNOWN_LIMIT) known.delete(known.keys().next().value);
+  }
+
+  function pushTranscript(item) {
+    transcript.push({ mine: item.mine, text: item.image ? '[fotoğraf]' : item.text });
+    if (transcript.length > 20) transcript.shift();
+  }
+
+  // Bir mesajı (metin veya fotoğraf) ekrana ekler ve DOM düğümünü döndürür.
+  function addItem(item) {
+    var wrap = el('div', 'msg-wrap ' + (item.mine ? 'mine' : 'them'));
+    wrap.dataset.id = item.id;
+
+    if (item.replyTo) {
+      var quoted = known.get(item.replyTo.id) || 'Yanıtlanan mesaj';
+      wrap.appendChild(el('div', 'msg-quote', '↪ ' + quoted));
+    }
+
+    var bubble = el('div', 'msg ' + (item.mine ? 'mine' : 'them') + (item.image ? ' image-msg' : ''));
+    if (item.image) {
+      var img = new Image();
+      img.className = 'msg-image';
+      img.alt = 'Gönderilen fotoğraf';
+      img.src = item.image;
+      img.addEventListener('click', function () { openViewer(item.image); });
+      bubble.appendChild(img);
+    } else {
+      bubble.textContent = item.text;
+    }
+    wrap.appendChild(bubble);
+
+    var actions = el('div', 'msg-actions');
+    var replyBtn = el('button', null, 'Yanıtla');
+    replyBtn.type = 'button';
+    replyBtn.dataset.act = 'reply';
+    actions.appendChild(replyBtn);
+    wrap.appendChild(actions);
+
+    rememberKnown(item.id, previewOf(item));
+    els.messages.appendChild(wrap);
+    scrollBottom();
+    return wrap;
+  }
+
   function setChatInputEnabled(enabled) {
     els.input.disabled = !enabled;
     els.btnSend.disabled = !enabled;
+    els.btnEmoji.disabled = !enabled;
+    els.btnPhoto.disabled = !enabled;
     els.btnReport.hidden = !enabled;
+    if (!enabled) closeEmoji();
     if (enabled) els.input.focus();
+  }
+
+  function setReply(target) {
+    replyTarget = target;
+    els.replyBar.hidden = !target;
+    els.replyPreview.textContent = target ? target.preview : '';
+    if (target) els.input.focus();
+  }
+
+  function closeEmoji() {
+    els.emojiPanel.hidden = true;
+    els.btnEmoji.setAttribute('aria-expanded', 'false');
   }
 
   function resetChatUi() {
@@ -138,6 +226,8 @@
     els.typing.textContent = '';
     els.input.value = '';
     transcript = [];
+    known.clear();
+    setReply(null);
     updateCount();
     setChatInputEnabled(false);
     els.btnReport.hidden = true;
@@ -155,6 +245,16 @@
     document.title = count > 0 ? '(' + count + ') Yeni mesaj | AnonimDate' : BASE_TITLE;
   }
 
+  function openViewer(src) {
+    els.viewerImg.src = src;
+    els.viewer.classList.add('open');
+  }
+
+  function closeViewer() {
+    els.viewer.classList.remove('open');
+    els.viewerImg.removeAttribute('src');
+  }
+
   // Sohbet ekranına dönüş: tüm durumu sıfırlar.
   function goToStart() {
     stopTyping();
@@ -166,19 +266,50 @@
     setStatus(socket && socket.connected ? 'live' : '', socket && socket.connected ? 'Bağlı' : 'Bağlanıyor…');
   }
 
+  // ---- Fotoğraf hazırlama: küçültür ve yeniden kodlar (EXIF/konum bilgisi temizlenir) ----
+  function prepareImage(file) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        var srcW = img.naturalWidth;
+        var srcH = img.naturalHeight;
+        if (!srcW || !srcH) return reject(new Error('empty'));
+        var scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(srcW, srcH));
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(srcW * scale));
+        canvas.height = Math.max(1, Math.round(srcH * scale));
+        var ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff'; // şeffaf PNG'ler için beyaz zemin
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+        var quality = 0.85;
+        var out = canvas.toDataURL('image/jpeg', quality);
+        while (out.length > PHOTO_MAX_CHARS && quality > 0.4) {
+          quality -= 0.1;
+          out = canvas.toDataURL('image/jpeg', quality);
+        }
+        if (out.length > PHOTO_MAX_CHARS) return reject(new Error('large'));
+        resolve(out);
+      };
+      img.onerror = function () {
+        URL.revokeObjectURL(url);
+        reject(new Error('decode'));
+      };
+      img.src = url;
+    });
+  }
+
   // ---- Başlangıç ekranı ----
   function buildChips() {
     INTERESTS.forEach(function (name, i) {
-      var label = document.createElement('label');
-      label.className = 'chip';
-
+      var label = el('label', 'chip');
       var input = document.createElement('input');
       input.type = 'checkbox';
       input.value = name;
       input.id = 'interest-' + i;
-
-      var span = document.createElement('span');
-      span.textContent = name;
 
       input.addEventListener('change', function () {
         if (input.checked && selected.length >= MAX_INTERESTS) {
@@ -188,14 +319,142 @@
         }
         selected = Array.prototype.map.call(
           els.interestList.querySelectorAll('input:checked'),
-          function (el) { return el.value; }
+          function (node) { return node.value; }
         );
       });
 
       label.appendChild(input);
-      label.appendChild(span);
+      label.appendChild(el('span', null, name));
       els.interestList.appendChild(label);
     });
+  }
+
+  function buildEmojiPanel() {
+    EMOJIS.forEach(function (emoji) {
+      var b = el('button', null, emoji);
+      b.type = 'button';
+      b.setAttribute('aria-label', 'Emoji ekle ' + emoji);
+      b.addEventListener('click', function () { insertEmoji(emoji); });
+      els.emojiPanel.appendChild(b);
+    });
+  }
+
+  function insertEmoji(emoji) {
+    var input = els.input;
+    var start = input.selectionStart;
+    var end = input.selectionEnd;
+    var next = input.value.slice(0, start) + emoji + input.value.slice(end);
+    if (next.length > MAX_LENGTH) {
+      toast('Mesaj en fazla ' + MAX_LENGTH + ' karakter olabilir.');
+      return;
+    }
+    input.value = next;
+    var caret = start + emoji.length;
+    input.focus();
+    input.setSelectionRange(caret, caret);
+    updateCount();
+    notifyTyping();
+  }
+
+  // ---- Gönderim ----
+  function errorText(err, res) {
+    if (res && res.error === 'rate') return 'Çok hızlı gönderiyorsun. Biraz bekle.';
+    if (res && res.error === 'imagerate') return 'Çok sık fotoğraf gönderiyorsun. Biraz bekle.';
+    if (res && res.error === 'none') return 'Karşı taraf artık bağlı değil.';
+    if (res && res.error === 'invalid') return 'Bu mesaj gönderilemedi.';
+    return 'Mesaj gönderilemedi. Tekrar dene.';
+  }
+
+  // body: sunucuya giden yük; item: ekranda gösterilecek kayıt
+  function dispatch(item, body, restoreText) {
+    var wrap = addItem(item);
+    wrap.classList.add('pending');
+    var bubble = wrap.querySelector('.msg');
+    if (bubble) bubble.classList.add('pending');
+
+    socket.timeout(ACK_TIMEOUT_MS).emit('message', body, function (err, res) {
+      if (!err && res && res.ok) {
+        wrap.classList.remove('pending');
+        if (bubble) bubble.classList.remove('pending');
+        pushTranscript(item);
+        return;
+      }
+      wrap.remove();
+      if (restoreText !== undefined && state === 'chat' && els.input.value === '') {
+        els.input.value = restoreText;
+        updateCount();
+      }
+      toast(errorText(err, res));
+    });
+  }
+
+  function sendText() {
+    var raw = els.input.value;
+    var text = raw.trim();
+    if (!text || state !== 'chat' || !socket) return;
+    if (text.length > MAX_LENGTH) text = text.slice(0, MAX_LENGTH);
+
+    var id = uid();
+    var replyTo = replyTarget ? { id: replyTarget.id } : null;
+    var item = { id: id, mine: true, text: text, replyTo: replyTo };
+    var body = { id: id, text: text };
+    if (replyTo) body.replyTo = replyTo;
+
+    els.input.value = '';
+    updateCount();
+    setReply(null);
+    stopTyping();
+    dispatch(item, body, raw);
+  }
+
+  function sendPhoto(dataUrl) {
+    if (state !== 'chat' || !socket) return;
+    var id = uid();
+    var replyTo = replyTarget ? { id: replyTarget.id } : null;
+    var item = { id: id, mine: true, image: dataUrl, replyTo: replyTo };
+    var body = { id: id, image: dataUrl };
+    if (replyTo) body.replyTo = replyTo;
+    setReply(null);
+    dispatch(item, body);
+  }
+
+  function onPhotoPicked(file) {
+    if (!file || state !== 'chat') return;
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
+      toast('Sadece JPG, PNG veya WEBP gönderebilirsin.');
+      return;
+    }
+    if (file.size > PHOTO_MAX_BYTES) {
+      toast('Fotoğraf çok büyük (en fazla 10 MB).');
+      return;
+    }
+    toast('Fotoğraf hazırlanıyor…');
+    prepareImage(file).then(function (dataUrl) {
+      sendPhoto(dataUrl);
+    }).catch(function () {
+      toast('Bu fotoğraf okunamadı veya çok büyük.');
+    });
+  }
+
+  function notifyTyping() {
+    if (state !== 'chat') return;
+    if (!typingSent) {
+      typingSent = true;
+      if (socket) socket.emit('typing', true);
+    }
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(stopTyping, TYPING_IDLE_MS);
+  }
+
+  function stopTyping() {
+    clearTimeout(typingTimer);
+    if (typingSent && socket) socket.emit('typing', false);
+    typingSent = false;
+  }
+
+  function leaveToStart() {
+    if (socket) socket.emit('leave');
+    goToStart();
   }
 
   // ---- Socket ----
@@ -214,7 +473,6 @@
 
     socket.on('connect', function () {
       if (hasConnected && state !== 'start') {
-        // Yeniden bağlanıldı: eski eşleşme sunucuda yok, ekranı sıfırla.
         goToStart();
         toast('Bağlantı yeniden kuruldu. Tekrar eşleşebilirsin.');
       }
@@ -255,8 +513,23 @@
     });
 
     socket.on('message', function (msg) {
-      if (state !== 'chat' || !msg || typeof msg.text !== 'string') return;
-      addMessage(msg.text, false);
+      if (state !== 'chat' || !msg || typeof msg.id !== 'string') return;
+
+      var item = {
+        id: msg.id,
+        mine: false,
+        replyTo: msg.replyTo && typeof msg.replyTo.id === 'string' ? { id: msg.replyTo.id } : null
+      };
+      if (typeof msg.image === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(msg.image)) {
+        item.image = msg.image;
+      } else if (typeof msg.text === 'string') {
+        item.text = msg.text;
+      } else {
+        return;
+      }
+
+      addItem(item);
+      pushTranscript(item);
       els.typing.textContent = '';
       playMessageSound();
       if (document.hidden) {
@@ -274,6 +547,7 @@
       state = 'ended';
       els.typing.textContent = '';
       setChatInputEnabled(false);
+      setReply(null);
       els.btnReport.hidden = true;
       setStatus('', 'Sohbet sona erdi');
       var reason = data && data.reason;
@@ -286,21 +560,16 @@
       toast('Bildirimin alındı. Teşekkür ederiz.');
     });
 
-    socket.on('notice', function (text) {
-      toast(text);
-    });
-
-    socket.on('stats', function (s) { renderStats(s); });
+    socket.on('stats', renderStats);
   }
 
   function renderStats(s) {
-    var el = $('online-count');
-    if (el && s && typeof s.online === 'number') {
-      el.textContent = s.online + ' kişi şu an çevrimiçi';
+    var node = $('online-count');
+    if (node && s && typeof s.online === 'number') {
+      node.textContent = s.online + ' kişi şu an çevrimiçi';
     }
   }
 
-  // ---- Olaylar ----
   function startSearch() {
     if (!socket || !socket.connected) {
       toast('Bağlantı yok. Yeniden bağlanana kadar bekle.');
@@ -312,53 +581,7 @@
     socket.emit('join', { interests: selected.slice(0, MAX_INTERESTS) });
   }
 
-  function sendMessage() {
-    var text = els.input.value.trim();
-    if (!text || state !== 'chat' || !socket) return;
-    if (text.length > MAX_LENGTH) text = text.slice(0, MAX_LENGTH);
-
-    var pending = els.input.value;
-    els.btnSend.disabled = true;
-    socket.timeout(8000).emit('message', text, function (err, res) {
-      els.btnSend.disabled = state !== 'chat';
-      if (err || !res || !res.ok) {
-        if (state !== 'chat') return;
-        if (res && res.error === 'rate') toast('Çok hızlı mesaj gönderiyorsun. Biraz bekle.');
-        else if (res && res.error === 'none') toast('Karşı taraf artık bağlı değil.');
-        else toast('Mesaj gönderilemedi. Tekrar dene.');
-        if (els.input.value === '') els.input.value = pending;
-        updateCount();
-        return;
-      }
-      addMessage(text, true);
-    });
-
-    els.input.value = '';
-    updateCount();
-    stopTyping();
-  }
-
-  function notifyTyping() {
-    if (state !== 'chat') return;
-    if (!typingSent) {
-      typingSent = true;
-      if (socket) socket.emit('typing', true);
-    }
-    clearTimeout(typingTimer);
-    typingTimer = setTimeout(stopTyping, TYPING_IDLE_MS);
-  }
-
-  function stopTyping() {
-    clearTimeout(typingTimer);
-    if (typingSent && socket) socket.emit('typing', false);
-    typingSent = false;
-  }
-
-  function leaveToStart() {
-    if (socket) socket.emit('leave');
-    goToStart();
-  }
-
+  // ---- Olaylar ----
   function bindEvents() {
     // Ses tarayıcı kuralları gereği ilk kullanıcı etkileşiminde açılır.
     document.addEventListener('pointerdown', ensureAudio, { once: true });
@@ -404,7 +627,7 @@
 
     els.composer.addEventListener('submit', function (e) {
       e.preventDefault();
-      sendMessage();
+      sendText();
     });
 
     els.input.addEventListener('input', function () {
@@ -417,9 +640,39 @@
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
-        sendMessage();
+        sendText();
       }
     });
+
+    els.btnEmoji.addEventListener('click', function () {
+      var open = els.emojiPanel.hidden;
+      els.emojiPanel.hidden = !open;
+      els.btnEmoji.setAttribute('aria-expanded', String(open));
+    });
+
+    els.btnPhoto.addEventListener('click', function () {
+      els.photoInput.click();
+    });
+
+    els.photoInput.addEventListener('change', function () {
+      var file = els.photoInput.files && els.photoInput.files[0];
+      els.photoInput.value = '';
+      onPhotoPicked(file);
+    });
+
+    // Mesaj balonlarındaki "Yanıtla" düğmesi (olay devretme)
+    els.messages.addEventListener('click', function (e) {
+      var btn = e.target.closest && e.target.closest('button[data-act="reply"]');
+      if (!btn) return;
+      var wrap = btn.closest('.msg-wrap');
+      if (!wrap || state !== 'chat') return;
+      var id = wrap.dataset.id;
+      setReply({ id: id, preview: known.get(id) || 'Mesaj' });
+    });
+
+    els.replyCancel.addEventListener('click', function () { setReply(null); });
+
+    els.viewer.addEventListener('click', closeViewer);
 
     els.btnReport.addEventListener('click', function () {
       els.modal.classList.add('open');
@@ -435,7 +688,10 @@
     });
 
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') els.modal.classList.remove('open');
+      if (e.key !== 'Escape') return;
+      els.modal.classList.remove('open');
+      closeViewer();
+      closeEmoji();
     });
 
     els.reportSubmit.addEventListener('click', function () {
@@ -447,6 +703,7 @@
         socket.emit('report', { reason: reason, transcript: transcript });
         state = 'ended';
         setChatInputEnabled(false);
+        setReply(null);
         els.btnReport.hidden = true;
         setStatus('', 'Sohbet sona erdi');
         addSystem('Bildirimin alındı. Sohbet sonlandırıldı.');
@@ -457,6 +714,7 @@
   // ---- Başlat ----
   renderSoundButton();
   buildChips();
+  buildEmojiPanel();
   bindEvents();
   connect();
 })();

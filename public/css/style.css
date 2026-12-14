@@ -975,6 +975,190 @@ section {
   background: var(--card);
 }
 
+.icon-btn {
+  width: 48px;
+  min-height: 48px;
+  flex: 0 0 48px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.icon-btn svg {
+  width: 22px;
+  height: 22px;
+}
+
+.icon-btn:hover:not(:disabled),
+.icon-btn[aria-expanded="true"] {
+  background: #fff;
+  color: var(--ink);
+}
+
+.icon-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.reply-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+  font-size: 0.88rem;
+  color: var(--ink-2);
+}
+
+.reply-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reply-cancel {
+  border: 0;
+  background: none;
+  font-size: 1.3rem;
+  line-height: 1;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.emoji-panel {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 4px;
+  padding: 10px 16px;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.emoji-panel button {
+  font-size: 1.4rem;
+  line-height: 1;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.emoji-panel button:hover,
+.emoji-panel button:focus-visible {
+  background: var(--bg);
+  outline: none;
+}
+
+.msg-image {
+  display: block;
+  max-width: 100%;
+  max-height: 260px;
+  border-radius: 12px;
+  cursor: zoom-in;
+  object-fit: contain;
+}
+
+.msg-wrap {
+  display: flex;
+  flex-direction: column;
+  max-width: 78%;
+  gap: 2px;
+  position: relative;
+  animation: rise 0.18s ease-out;
+}
+
+.msg-wrap.mine {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.msg-wrap.them {
+  align-self: flex-start;
+  align-items: flex-start;
+}
+
+.msg-wrap .msg {
+  max-width: 100%;
+}
+
+.msg-wrap .msg-image {
+  border: 0;
+  padding: 0;
+}
+
+.msg-quote {
+  font-size: 0.82rem;
+  color: var(--muted);
+  border-left: 3px solid var(--line);
+  padding: 2px 8px;
+  margin-bottom: 4px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msg-actions {
+  font-size: 0.78rem;
+}
+
+.msg-actions button {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 2px 4px;
+  text-decoration: underline;
+}
+
+.msg-status {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.msg.pending {
+  opacity: 0.6;
+}
+
+.msg.failed {
+  border: 1px solid #c0392b;
+  color: #c0392b;
+}
+
+.image-viewer {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.85);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 130;
+  cursor: zoom-out;
+}
+
+.image-viewer.open {
+  display: flex;
+}
+
+.image-viewer img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 12px;
+}
+
 .composer textarea {
   flex: 1;
   resize: none;

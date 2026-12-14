@@ -9,6 +9,11 @@ const { Server } = require('socket.io');
 const PORT = process.env.PORT || 3000;
 
 const MAX_MESSAGE_LENGTH = 500;
+const MAX_IMAGE_CHARS = 420000; // base64 olarak yaklaşık 300 KB fotoğraf
+const IMAGE_WINDOW_MS = 30 * 1000;
+const IMAGE_LIMIT = 3; // 30 saniyede en fazla 3 fotoğraf
+const MESSAGE_ID_RE = /^[A-Za-z0-9_-]{6,40}$/;
+const IMAGE_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
 const MAX_INTERESTS = 5;
 const INTEREST_WAIT_MS = 10 * 1000; // ilgi alanı eşleşmesi bulunamazsa herkesle eşleş
 const RATE_WINDOW_MS = 5 * 1000;
@@ -30,7 +35,7 @@ const INTERESTS = [
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
-  maxHttpBufferSize: 1e5,
+  maxHttpBufferSize: 5e5,
   // Yalnızca kendi sitemizden gelen bağlantıları kabul et (başka sitelerden WebSocket açılmasını engeller).
   allowRequest: (req, callback) => {
     const origin = req.headers.origin;
@@ -186,6 +191,16 @@ function allowMessage(socket) {
   return true;
 }
 
+function allowImage(socket) {
+  const now = Date.now();
+  socket.data.imageTimes = (socket.data.imageTimes || []).filter(
+    (t) => now - t < IMAGE_WINDOW_MS
+  );
+  if (socket.data.imageTimes.length >= IMAGE_LIMIT) return false;
+  socket.data.imageTimes.push(now);
+  return true;
+}
+
 // Diğer olaylar (join, next, typing, report) için genel hız sınırı.
 function allowEvent(socket, name) {
   const { max, windowMs } = EVENT_LIMITS[name];
@@ -227,26 +242,46 @@ io.on('connection', (socket) => {
     joinQueue(socket, interests);
   });
 
-  // ack: istemciye gönderimin sonucunu bildirir ({ ok, error })
-  socket.on('message', (text, ack) => {
+  // payload: { id, text? | image?, replyTo? }; ack: { ok, error }
+  socket.on('message', (payload, ack) => {
     const reply = typeof ack === 'function' ? ack : () => {};
     const partnerId = partnerOf.get(socket.id);
     if (!partnerId) return reply({ ok: false, error: 'none' });
-    if (typeof text !== 'string') return reply({ ok: false, error: 'invalid' });
-
-    const clean = text
-      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
-      .trim();
-    if (clean.length === 0 || clean.length > MAX_MESSAGE_LENGTH) {
+    if (!payload || typeof payload !== 'object') return reply({ ok: false, error: 'invalid' });
+    if (typeof payload.id !== 'string' || !MESSAGE_ID_RE.test(payload.id)) {
       return reply({ ok: false, error: 'invalid' });
     }
 
-    if (!allowMessage(socket)) return reply({ ok: false, error: 'rate' });
+    const replyTo =
+      payload.replyTo && typeof payload.replyTo.id === 'string' && MESSAGE_ID_RE.test(payload.replyTo.id)
+        ? { id: payload.replyTo.id }
+        : null;
+
+    const message = { id: payload.id, replyTo, at: Date.now() };
+
+    if (payload.image !== undefined) {
+      if (typeof payload.image !== 'string' || payload.image.length > MAX_IMAGE_CHARS || !IMAGE_RE.test(payload.image)) {
+        return reply({ ok: false, error: 'invalid' });
+      }
+      if (!allowMessage(socket)) return reply({ ok: false, error: 'rate' });
+      if (!allowImage(socket)) return reply({ ok: false, error: 'imagerate' });
+      message.image = payload.image;
+    } else {
+      if (typeof payload.text !== 'string') return reply({ ok: false, error: 'invalid' });
+      const clean = payload.text
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+        .trim();
+      if (clean.length === 0 || clean.length > MAX_MESSAGE_LENGTH) {
+        return reply({ ok: false, error: 'invalid' });
+      }
+      if (!allowMessage(socket)) return reply({ ok: false, error: 'rate' });
+      message.text = clean;
+    }
 
     const partnerSocket = io.sockets.sockets.get(partnerId);
     if (!partnerSocket) return reply({ ok: false, error: 'none' });
 
-    partnerSocket.emit('message', { text: clean, at: Date.now() });
+    partnerSocket.emit('message', message);
     return reply({ ok: true });
   });
 
